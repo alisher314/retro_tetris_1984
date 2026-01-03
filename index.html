@@ -1,0 +1,261 @@
+﻿<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Retro Tetris E60 Final</title>
+    <style>
+        :root { --green: #00FF00; --dark: #002200; }
+        body { 
+            background: #000; color: var(--green); 
+            font-family: "Courier New", Courier, monospace; 
+            display: flex; flex-direction: column; align-items: center;
+            margin: 0; padding: 10px; overflow: hidden; touch-action: none;
+        }
+        #game-wrapper { display: flex; gap: 20px; justify-content: center; align-items: flex-start; }
+        #game { line-height: 1; font-size: 18px; font-weight: bold; margin: 0; }
+        
+        .stats-panel { display: flex; flex-direction: column; gap: 10px; min-width: 120px; }
+        .stat-item { font-size: 14px; }
+        #next-piece { font-size: 14px; line-height: 1; margin-top: 5px; color: var(--green); }
+
+        /* Мобильная адаптация */
+        @media (max-width: 600px) {
+            #game-wrapper { gap: 10px; }
+            #game { font-size: 4.2vw; }
+            .stats-panel { min-width: 80px; }
+            .stat-item { font-size: 11px; }
+        }
+
+        #mobile-controls { 
+            display: grid; grid-template-columns: repeat(3, 1fr); 
+            gap: 10px; margin-top: 15px; width: 100%; max-width: 320px; 
+        }
+        .btn { 
+            background: #000; border: 2px solid var(--green); color: var(--green);
+            padding: 15px; font-family: monospace; font-size: 16px; 
+            touch-action: manipulation;
+        }
+        .btn:active { background: var(--dark); }
+        .wide { grid-column: span 3; padding: 10px; }
+    </style>
+</head>
+<body>
+
+    <div id="game-wrapper">
+        <pre id="game"></pre>
+
+        <div class="stats-panel">
+            <div class="stat-item">LINES: <span id="lines">0</span></div>
+            <div class="stat-item">SCORE: <span id="score">0</span></div>
+            <div style="border-top: 1px solid var(--dark); margin-top: 5px; padding-top: 5px;">NEXT:</div>
+            <pre id="next-piece"></pre>
+        </div>
+    </div>
+
+    <div id="mobile-controls">
+        <button class="btn" onpointerdown="handleMove(-1)">LEFT</button>
+        <button class="btn" onpointerdown="handleRotate()">ROT</button>
+        <button class="btn" onpointerdown="handleMove(1)">RIGHT</button>
+        <button class="btn wide" onpointerdown="handleDrop()">DROP</button>
+    </div>
+
+<script>
+const COLS = 10, ROWS = 20;
+const boardElement = document.getElementById('game');
+const nextElement = document.getElementById('next-piece');
+
+let board = Array(ROWS).fill().map(() => Array(COLS).fill(0));
+let score = 0, linesCount = 0;
+let isAnimating = false;
+
+const SHAPES = {
+    'I': [[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]],
+    'L': [[0,0,1],[1,1,1],[0,0,0]],
+    'J': [[1,0,0],[1,1,1],[0,0,0]],
+    'O': [[1,1],[1,1]],
+    'Z': [[1,1,0],[0,1,1],[0,0,0]],
+    'S': [[0,1,1],[1,1,0],[0,0,0]],
+    'T': [[0,1,0],[1,1,1],[0,0,0]]
+};
+
+let piece = { pos: {x: 0, y: 0}, matrix: null };
+let nextMatrix = null;
+
+// Звук
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+function beep(f, d) {
+    try {
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.connect(g); g.connect(audioCtx.destination);
+        o.frequency.value = f; g.gain.value = 0.03;
+        o.start(); setTimeout(() => o.stop(), d);
+    } catch(e) {}
+}
+
+function playerReset() {
+    const pieces = 'ILJOTSZ';
+    piece.matrix = nextMatrix || SHAPES[pieces[Math.random() * pieces.length | 0]];
+    nextMatrix = SHAPES[pieces[Math.random() * pieces.length | 0]];
+    piece.pos.y = 0;
+    piece.pos.x = (COLS / 2 | 0) - (piece.matrix[0].length / 2 | 0);
+    
+    if (collide()) {
+        board.forEach(row => row.fill(0));
+        score = 0; linesCount = 0;
+        updateStats();
+    }
+    drawNext();
+}
+
+function collide() {
+    for (let y = 0; y < piece.matrix.length; y++) {
+        for (let x = 0; x < piece.matrix[y].length; x++) {
+            if (piece.matrix[y][x] !== 0 && (board[y + piece.pos.y]?.[x + piece.pos.x] !== 0)) return true;
+        }
+    }
+    return false;
+}
+
+function draw() {
+    let view = "";
+    for (let y = 0; y < ROWS; y++) {
+        view += "&lt;! ";
+        for (let x = 0; x < COLS; x++) {
+            let char = ". ";
+            if (board[y][x] === 1) char = "[]";
+            if (board[y][x] === 2) char = "##";
+            if (!isAnimating && y >= piece.pos.y && y < piece.pos.y + piece.matrix.length &&
+                x >= piece.pos.x && x < piece.pos.x + piece.matrix[0].length) {
+                if (piece.matrix[y - piece.pos.y][x - piece.pos.x]) char = "[]";
+            }
+            view += char;
+        }
+        view += " !&gt;\n";
+    }
+    view += "&lt;!====================!&gt;\n  \\/\\/\\/\\/\\/\\/\\/\\/\\/\\/  ";
+    boardElement.innerHTML = view;
+}
+
+function drawNext() {
+    let view = "";
+    nextMatrix.forEach(row => {
+        row.forEach(val => view += val ? "[]" : "  ");
+        view += "\n";
+    });
+    nextElement.innerHTML = view;
+}
+
+async function playerDrop() {
+    if (isAnimating) return;
+    piece.pos.y++;
+    if (collide()) {
+        piece.pos.y--;
+        merge();
+        await arenaSweep();
+        playerReset();
+    }
+    draw();
+}
+
+function merge() {
+    piece.matrix.forEach((row, y) => {
+        row.forEach((val, x) => {
+            if (val) board[y + piece.pos.y][x + piece.pos.x] = 1;
+        });
+    });
+}
+
+async function arenaSweep() {
+    let rowsToRemove = [];
+    for (let y = 0; y < ROWS; y++) {
+        if (board[y].every(v => v === 1)) rowsToRemove.push(y);
+    }
+
+    if (rowsToRemove.length > 0) {
+        isAnimating = true;
+        rowsToRemove.forEach(y => board[y] = Array(COLS).fill(2));
+        draw();
+        beep(500, 100);
+        
+        await new Promise(r => setTimeout(r, 200));
+
+        // Жесткая очистка: убираем все двойки и добавляем пустые строки сверху
+        board = board.filter(row => !row.every(v => v === 2));
+        while (board.length < ROWS) board.unshift(Array(COLS).fill(0));
+
+        linesCount += rowsToRemove.length;
+        score += (rowsToRemove.length === 4 ? 800 : rowsToRemove.length * 100);
+        updateStats();
+        isAnimating = false;
+    }
+}
+
+function updateStats() {
+    document.getElementById('score').innerText = score;
+    document.getElementById('lines').innerText = linesCount;
+}
+
+function handleMove(d) { if(!isAnimating) { piece.pos.x += d; if(collide()) piece.pos.x -= d; draw(); } }
+function handleRotate() { if(!isAnimating) { const prev = piece.matrix; piece.matrix = piece.matrix[0].map((_,i)=>piece.matrix.map(r=>r[i]).reverse()); if(collide()) piece.matrix = prev; draw(); } }
+function handleDrop() { playerDrop(); }
+
+document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key === '7') handleMove(-1);
+    if (e.key === 'ArrowRight' || e.key === '9') handleMove(1);
+    if (e.key === 'ArrowUp' || e.key === '8') handleRotate();
+    if (e.key === 'ArrowDown' || e.key === '4') handleDrop();
+    if (e.key === '0') { piece.matrix = SHAPES['I']; draw(); }
+});
+
+playerReset();
+draw();
+setInterval(playerDrop, 700);
+
+// --- ЛОГИКА ЖЕСТОВ ---
+let touchStartX = 0;
+let touchStartY = 0;
+let touchTime = 0;
+
+// Порог чувствительности свайпа (в пикселях)
+const SWIPE_THRESHOLD = 30;
+
+document.addEventListener('touchstart', e => {
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+    touchTime = Date.now();
+}, { passive: false });
+
+document.addEventListener('touchend', e => {
+    const touchEndX = e.changedTouches[0].clientX;
+    const touchEndY = e.changedTouches[0].clientY;
+    
+    const dx = touchEndX - touchStartX;
+    const dy = touchEndY - touchStartY;
+    const duration = Date.now() - touchTime;
+
+    // Если движение было коротким и быстрым — это ТАП (поворот)
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10 && duration < 200) {
+        handleRotate();
+    } 
+    // Иначе проверяем направление свайпа
+    else if (Math.abs(dx) > Math.abs(dy)) {
+        if (Math.abs(dx) > SWIPE_THRESHOLD) {
+            if (dx > 0) handleMove(1);  // Свайп вправо
+            else handleMove(-1);        // Свайп влево
+        }
+    } else {
+        if (dy > SWIPE_THRESHOLD) {
+            handleDrop();               // Свайп вниз
+        }
+    }
+}, { passive: false });
+
+// Предотвращаем прокрутку страницы при игре
+document.addEventListener('touchmove', e => {
+    e.preventDefault();
+}, { passive: false });
+</script>
+</body>
+</html>
